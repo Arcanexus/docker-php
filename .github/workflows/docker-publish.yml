@@ -166,10 +166,23 @@ jobs:
           echo "digest=$(docker buildx imagetools inspect "${IMAGE}:${{ steps.meta.outputs.version }}" --format '{{json .Manifest}}' | jq -r .digest)" >> "$GITHUB_OUTPUT"
 
       # Sign the multi-arch manifest list (keyless, public Rekor log).
+      # Every tag points at the same digest and a signature belongs to the
+      # digest, so sign it once. The public Rekor log sometimes answers 500
+      # for a few minutes: retry with a growing pause before failing.
       # https://github.com/sigstore/cosign
       - name: Sign the published Docker image
         env:
           # https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-an-intermediate-environment-variable
-          TAGS: ${{ steps.meta.outputs.tags }}
           DIGEST: ${{ steps.inspect.outputs.digest }}
-        run: echo "${TAGS}" | xargs -I {} cosign sign --yes {}@${DIGEST}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if cosign sign --yes "${IMAGE}@${DIGEST}"; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then
+              echo "::warning::cosign sign failed (attempt ${attempt}/5), retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            fi
+          done
+          echo "::error::cosign sign failed after 5 attempts"
+          exit 1
